@@ -112,7 +112,12 @@ final class AppModel: ObservableObject {
         refreshMenuBarIcon()
         startMenuBarIconTimer()
         startBackgroundScheduler()
-        Task { await checkForUpdatesIfNeeded() }
+        Task {
+            if SecurityConfig.isConfigured {
+                try? await securityClient.ensureSession()
+            }
+            await checkForUpdatesIfNeeded()
+        }
     }
 
     func refreshMenuBarIcon() {
@@ -559,11 +564,9 @@ final class AppModel: ObservableObject {
         guard SecurityConfig.isConfigured else {
             return .failed(message: SecurityClientError.notConfigured.localizedDescription)
         }
-        guard securityClient.isSignedIn else {
-            return .failed(message: SecurityClientError.notSignedIn.localizedDescription)
-        }
 
         do {
+            try await securityClient.ensureSession()
             if !install.isLocalIPA {
                 let pub: String?
                 if let d = downloaded.publishedAt {
