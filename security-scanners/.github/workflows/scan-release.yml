@@ -36,6 +36,7 @@ on:
         required: true
         type: string
       published_at:
+        description: Ignored; age policy uses GitHub Releases API published_at
         required: false
         type: string
         default: ""
@@ -67,23 +68,24 @@ jobs:
           REPO: ${{ inputs.github_repo }}
           TAG: ${{ inputs.release_tag }}
           ASSET_ID: ${{ inputs.asset_id }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: |
           set -euo pipefail
           mkdir -p work
-          # Source archive (no git clone execute) — prefer commit if provided
-          REF="${{ inputs.source_commit }}"
+          # Prefer commit if provided; never interpolate workflow inputs into commands.
+          REF="${SOURCE_COMMIT}"
           if [[ -z "$REF" ]]; then REF="$TAG"; fi
           curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$OWNER/$REPO/zipball/$REF" -o work/source.zip
+            "https://api.github.com/repos/${OWNER}/${REPO}/zipball/${REF}" -o work/source.zip
           mkdir -p work/source
           unzip -q work/source.zip -d work/source-unz
           # zipball has a single top-level folder
           mv work/source-unz/* work/source
 
           # Resolve IPA asset
-          REL_JSON=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/$OWNER/$REPO/releases/tags/$TAG")
-          echo "$REL_JSON" > work/release.json
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${OWNER}/${REPO}/releases/tags/${TAG}" \
+            -o work/release.json
           python3 <<'PY'
           import json, os, subprocess, sys
           from pathlib import Path
@@ -117,16 +119,24 @@ jobs:
           echo "PUBLISHED_AT=$PUB" >> "$GITHUB_ENV"
 
       - name: Run adapters
+        env:
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+          POLICY_VERSION: ${{ inputs.policy_version }}
+          JOB_ID: ${{ inputs.job_id }}
+          SOURCE_COMMIT: ${{ inputs.source_commit }}
+          GITHUB_OWNER: ${{ inputs.github_owner }}
+          GITHUB_REPO: ${{ inputs.github_repo }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
           mkdir -p work/adapters
           IPA="work/$ASSET_NAME"
-          python3 adapters/identity.py "$IPA" "${{ inputs.expected_sha256 }}" work/adapters/identity.json
+          python3 adapters/identity.py "$IPA" "$EXPECTED_SHA256" work/adapters/identity.json
           # Fail hard on hash mismatch
           python3 -c "import json,sys; d=json.load(open('work/adapters/identity.json')); sys.exit(0 if d.get('ok') else 1)"
 
-          PUB_AT="${{ inputs.published_at }}"
-          if [[ -z "$PUB_AT" ]]; then PUB_AT="${PUBLISHED_AT:-}"; fi
+          # Always use GitHub Releases API published_at (never client-supplied).
+          PUB_AT="${PUBLISHED_AT:-}"
           python3 adapters/age_policy.py "$PUB_AT" work/adapters/age_policy.json
           bash adapters/gitleaks.sh work/source work/adapters/gitleaks.json || true
           bash adapters/semgrep.sh work/source work/adapters/semgrep.json || true
@@ -141,12 +151,12 @@ jobs:
           from pathlib import Path
           meta = json.loads(Path("work/asset_meta.json").read_text())
           pub = os.environ.get("PUB_AT") or None
-          commit = """${{ inputs.source_commit }}""".strip() or None
+          commit = (os.environ.get("SOURCE_COMMIT") or "").strip() or None
           artifact = {
             "ipa_sha256": os.environ["ACTUAL"],
-            "github_owner": """${{ inputs.github_owner }}""",
-            "github_repo": """${{ inputs.github_repo }}""",
-            "release_tag": """${{ inputs.release_tag }}""",
+            "github_owner": os.environ["GITHUB_OWNER"],
+            "github_repo": os.environ["GITHUB_REPO"],
+            "release_tag": os.environ["RELEASE_TAG"],
             "source_commit": commit,
             "asset_id": str(meta.get("id")),
             "asset_name": meta.get("name"),
@@ -155,10 +165,13 @@ jobs:
           Path("work/artifact.json").write_text(json.dumps(artifact, indent=2))
           PY
 
-          POLICY="policy/${{ inputs.policy_version }}.json"
-          if [[ ! -f "$POLICY" ]]; then POLICY="policy/v1.json"; fi
+          # Allowlist policy versions; never interpolate into path from untrusted input.
+          case "$POLICY_VERSION" in
+            v1) POLICY="policy/v1.json" ;;
+            *) echo "Unsupported policy_version: $POLICY_VERSION" >&2; exit 1 ;;
+          esac
           python3 normalize/normalize_report.py \
-            --job-id "${{ inputs.job_id }}" \
+            --job-id "$JOB_ID" \
             --policy "$POLICY" \
             --artifact-json work/artifact.json \
             --adapter-dir work/adapters \
@@ -176,5 +189,6 @@ jobs:
       - name: Submit report to Supabase
         env:
           SUBMIT_REPORT_HMAC_SECRET: ${{ secrets.SUBMIT_REPORT_HMAC_SECRET }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
         run: |
-          python3 scripts/submit_report.py work/report.json "${{ inputs.callback_url }}"
+          python3 scripts/submit_report.py work/report.json "$CALLBACK_URL"

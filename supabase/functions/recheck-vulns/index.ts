@@ -14,9 +14,18 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function timingSafeEqualString(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const x = enc.encode(a);
+  const y = enc.encode(b);
+  if (x.length !== y.length) return false;
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i]! ^ y[i]!;
+  return diff === 0;
+}
+
 /**
  * Phase 4: cron/admin entrypoint to mark artifacts for vuln-only re-evaluation.
- * Full rescan is triggered by clearing dedupe and enqueueing new jobs for tracked artifacts.
  * Protected by RENEWIO_CRON_SECRET (not user JWT).
  */
 Deno.serve(async (req) => {
@@ -24,18 +33,24 @@ Deno.serve(async (req) => {
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
 
   const cronSecret = Deno.env.get("RENEWIO_CRON_SECRET");
-  const provided = req.headers.get("X-Renewio-Cron-Secret");
-  if (!cronSecret || provided !== cronSecret) return json({ error: "unauthorized" }, 401);
+  const provided = req.headers.get("X-Renewio-Cron-Secret") || "";
+  if (!cronSecret || !timingSafeEqualString(provided, cronSecret)) {
+    return json({ error: "unauthorized" }, 401);
+  }
 
   const admin = createClient(
     Deno.env.get("SUPABASE_URL")!,
     Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!,
   );
 
-  const body = await req.json().catch(() => ({}));
-  const limit = Math.min(Number(body.limit || 25), 100);
+  let body: Record<string, unknown> = {};
+  try {
+    body = await req.json();
+  } catch {
+    body = {};
+  }
+  const limit = Math.min(Math.max(Number(body.limit || 25), 1), 100);
 
-  // Expire old reports
   const { data: expired } = await admin
     .from("security_reports")
     .update({ assessment_status: "expired" })
@@ -44,7 +59,6 @@ Deno.serve(async (req) => {
     .neq("assessment_status", "expired")
     .select("id, artifact_id");
 
-  // Invalidate approvals tied to expired reports
   for (const r of expired || []) {
     await admin
       .from("user_approvals")
@@ -53,7 +67,6 @@ Deno.serve(async (req) => {
       .is("invalidated_at", null);
   }
 
-  // Select tracked artifacts with oldest reports for re-queue hint
   const { data: tracked } = await admin
     .from("user_tracked_artifacts")
     .select("artifact_id")

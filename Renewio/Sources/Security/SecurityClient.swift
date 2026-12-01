@@ -68,6 +68,12 @@ enum SecurityClientError: LocalizedError {
     }
 }
 
+/// How to recover after a 401 from Edge Functions without minting a new anonymous user when possible.
+enum SessionRecoveryAction: Equatable {
+    case refresh(String)
+    case anonymousSignIn
+}
+
 @MainActor
 final class SecurityClient: ObservableObject {
     @Published private(set) var accessToken: String?
@@ -187,6 +193,37 @@ final class SecurityClient: ObservableObject {
         refreshToken = nil
         isReady = false
         KeychainStore.clearSecuritySession()
+    }
+
+    /// On 401: drop the access token only, then refresh. Mint a new anonymous user only if refresh fails.
+    private func recoverSessionAfterUnauthorized() async throws {
+        accessToken = nil
+        KeychainStore.deleteSecurityAccessToken()
+        isReady = false
+
+        switch Self.sessionRecoveryAction(refreshToken: refreshToken) {
+        case let .refresh(token):
+            do {
+                try await refreshSession(refreshToken: token)
+                isReady = true
+                return
+            } catch {
+                clearSession()
+            }
+        case .anonymousSignIn:
+            clearSession()
+        }
+
+        try await signInAnonymously()
+        isReady = true
+    }
+
+    /// Prefer refresh over anonymous re-signup so the Mac keeps the same user_id / approvals.
+    nonisolated static func sessionRecoveryAction(refreshToken: String?) -> SessionRecoveryAction {
+        if let refreshToken, !refreshToken.isEmpty {
+            return .refresh(refreshToken)
+        }
+        return .anonymousSignIn
     }
 
     /// Prefer GoTrue `msg` / `error_description`.
@@ -315,8 +352,7 @@ final class SecurityClient: ObservableObject {
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw SecurityClientError.http(0, "") }
         if http.statusCode == 401, allowRetry {
-            clearSession()
-            try await ensureSessionUnconstrained()
+            try await recoverSessionAfterUnauthorized()
             return try await performFunctionRequest(name: name, bodyData: bodyData, allowRetry: false)
         }
         guard (200..<300).contains(http.statusCode) else {
