@@ -23,6 +23,8 @@ Signing credentials never leave the Mac. Shared reports are keyed by unsigned IP
 
 Configure `RenewioSupabaseURL` + `RenewioSupabaseAnonKey` in Info.plist (or env). The app uses **silent anonymous auth** (no login UI) — enable **Anonymous** under Supabase Auth → Providers on the Security-Scanner project. Create a **dedicated** Supabase project; do not apply migrations to unrelated apps. Prefer Pro (or keepalive) to avoid Free-tier pause.
 
+**Anonymous auth security posture** (migration `20261201000000_anonymous_auth_hardening`): anonymous JWTs use the `authenticated` role, so RLS + grants are the real boundary. Shared scan tables are **SELECT-only** for clients; private rows (`profiles`, approvals, tracked artifacts, quotas, audit) are scoped to `auth.uid()`. Unauthenticated `anon` has **no** table privileges. SECURITY DEFINER helpers (`handle_new_user`, `rls_auto_enable`) are not executable by API roles; `latest_report` has a pinned `search_path`. Edge Functions still use the service role + JWT/HMAC for writes.
+
 Offline same-artifact renew: 72h grace if last local assessment was Checks Passed (or Review Required with a stored approval). Upgrades fail closed when the backend is unreachable.
 
 ## Install it
