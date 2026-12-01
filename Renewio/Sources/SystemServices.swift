@@ -66,14 +66,26 @@ enum KeychainStore {
     // MARK: - Supabase security session
 
     private static let securityTokenAccount = "supabase-access-token"
+    private static let securityRefreshAccount = "supabase-refresh-token"
     private static let securityEmailAccount = "supabase-user-email"
 
     static func readSecurityAccessToken() -> String? { read(account: securityTokenAccount) }
     static func saveSecurityAccessToken(_ token: String) { _ = save(account: securityTokenAccount, value: token) }
     static func deleteSecurityAccessToken() { _ = delete(account: securityTokenAccount) }
 
+    static func readSecurityRefreshToken() -> String? { read(account: securityRefreshAccount) }
+    static func saveSecurityRefreshToken(_ token: String) { _ = save(account: securityRefreshAccount, value: token) }
+    static func deleteSecurityRefreshToken() { _ = delete(account: securityRefreshAccount) }
+
     static func readSecurityUserEmail() -> String? { read(account: securityEmailAccount) }
     static func saveSecurityUserEmail(_ email: String) { _ = save(account: securityEmailAccount, value: email) }
+    static func deleteSecurityUserEmail() { _ = delete(account: securityEmailAccount) }
+
+    static func clearSecuritySession() {
+        deleteSecurityAccessToken()
+        deleteSecurityRefreshToken()
+        deleteSecurityUserEmail()
+    }
 
     private static func read(account: String) -> String? {
         let query: [String: Any] = [

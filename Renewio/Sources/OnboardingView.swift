@@ -37,9 +37,6 @@ struct OnboardingView: View {
     @State private var hasSavedGitHubToken = KeychainStore.hasGitHubToken
     @State private var cacheSizeBytes: Int64 = ConfigStore.cacheSizeBytes()
     @State private var workScratchBytes: Int64 = ConfigStore.workScratchSizeBytes()
-    @State private var securityEmail = ""
-    @State private var securityPassword = ""
-    @State private var securityBusy = false
 
     /// Scroll anchor to restore when the edit panel closes.
     @State private var scrollRestoreID: String?
@@ -680,7 +677,12 @@ struct OnboardingView: View {
                     isOn: $securityReviewEnabled
                 )
 
-                securityAccountSection
+                if !SecurityConfig.isConfigured {
+                    Text("Set RenewioSupabaseURL / RenewioSupabaseAnonKey in Info.plist to enable shared scanning.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(RenewioTheme.mutedForeground)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 Divider().overlay(RenewioTheme.border)
 
@@ -727,42 +729,37 @@ struct OnboardingView: View {
 
                 Divider().overlay(RenewioTheme.border)
 
-                HStack(spacing: 8) {
-                    Button {
-                        NSWorkspace.shared.open(RenewRunner.logDirectoryURL)
-                    } label: {
-                        Label("Open Logs", systemImage: "doc.text.magnifyingglass")
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
+                HStack(alignment: .top, spacing: 8) {
+                    maintenanceButton(
+                        title: "Logs",
+                        systemImage: "doc.text.magnifyingglass",
+                        detail: "Open folder",
+                        enabled: true,
+                        helpText: "Open Renewio log folder",
+                        action: { NSWorkspace.shared.open(RenewRunner.logDirectoryURL) }
+                    )
 
-                    Button {
-                        clearCache()
-                    } label: {
-                        let formatted = ByteCountFormatter.string(fromByteCount: cacheSizeBytes, countStyle: .file)
-                        Label(
-                            cacheSizeBytes > 0 ? "Clear Cache (\(formatted))" : "Cache Empty",
-                            systemImage: "trash"
-                        )
-                        .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(cacheSizeBytes == 0)
-                    .help("Deletes all cached IPAs. Downloads keep the 2 newest per repo automatically.")
+                    maintenanceButton(
+                        title: "Cache",
+                        systemImage: "trash",
+                        detail: cacheSizeBytes > 0
+                            ? ByteCountFormatter.string(fromByteCount: cacheSizeBytes, countStyle: .file)
+                            : "Empty",
+                        enabled: cacheSizeBytes > 0,
+                        helpText: "Deletes all cached IPAs. Downloads keep the 2 newest per repo automatically.",
+                        action: { clearCache() }
+                    )
 
-                    Button {
-                        clearWorkScratch()
-                    } label: {
-                        let formatted = ByteCountFormatter.string(fromByteCount: workScratchBytes, countStyle: .file)
-                        Label(
-                            workScratchBytes > 0 ? "Clear Work (\(formatted))" : "Work Empty",
-                            systemImage: "wrench.and.screwdriver"
-                        )
-                        .font(.system(size: 11, weight: .medium))
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(workScratchBytes == 0)
-                    .help("Remove PayloadExtract and DerivedData left by renew")
+                    maintenanceButton(
+                        title: "Work",
+                        systemImage: "wrench.and.screwdriver",
+                        detail: workScratchBytes > 0
+                            ? ByteCountFormatter.string(fromByteCount: workScratchBytes, countStyle: .file)
+                            : "Empty",
+                        enabled: workScratchBytes > 0,
+                        helpText: "Remove PayloadExtract and DerivedData left by renew",
+                        action: { clearWorkScratch() }
+                    )
                 }
             }
         }
@@ -1024,83 +1021,6 @@ struct OnboardingView: View {
         }
     }
 
-    @ViewBuilder
-    private var securityAccountSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Security account")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(RenewioTheme.foreground)
-            Text(
-                SecurityConfig.isConfigured
-                    ? "Email and password for shared security scans."
-                    : "Set RenewioSupabaseURL / RenewioSupabaseAnonKey in Info.plist to enable shared scanning."
-            )
-            .font(.system(size: 11))
-            .foregroundStyle(RenewioTheme.mutedForeground)
-            .fixedSize(horizontal: false, vertical: true)
-
-            if model.securityClient.isSignedIn {
-                HStack {
-                    Text(model.securityClient.userEmail ?? "Signed in")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(RenewioTheme.success)
-                    Spacer()
-                    PopoverIconButton(
-                        systemImage: "rectangle.portrait.and.arrow.right",
-                        hoverTint: RenewioTheme.danger,
-                        helpText: "Sign out",
-                        action: { model.securityClient.signOut() }
-                    )
-                }
-            } else if SecurityConfig.isConfigured {
-                TextField("Email", text: $securityEmail)
-                    .textFieldStyle(.roundedBorder)
-                    .textContentType(.username)
-                SecureField("Password", text: $securityPassword)
-                    .textFieldStyle(.roundedBorder)
-                    .textContentType(.password)
-                HStack(spacing: 8) {
-                    Button(securityBusy ? "Signing in…" : "Sign in") {
-                        Task { await securitySignIn() }
-                    }
-                    .buttonStyle(PrimaryButtonStyle())
-                    .disabled(securityBusy || securityEmail.isEmpty || securityPassword.isEmpty)
-
-                    Button(securityBusy ? "Creating…" : "Create account") {
-                        Task { await securitySignUp() }
-                    }
-                    .buttonStyle(SecondaryButtonStyle())
-                    .disabled(securityBusy || securityEmail.isEmpty || securityPassword.isEmpty)
-                }
-            }
-        }
-        .padding(.top, 4)
-    }
-
-    private func securitySignIn() async {
-        securityBusy = true
-        defer { securityBusy = false }
-        do {
-            try await model.securityClient.signIn(email: securityEmail, password: securityPassword)
-            securityPassword = ""
-            showTemporaryInfo("Signed in for shared security scanning.")
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    private func securitySignUp() async {
-        securityBusy = true
-        defer { securityBusy = false }
-        do {
-            try await model.securityClient.signUp(email: securityEmail, password: securityPassword)
-            securityPassword = ""
-            showTemporaryInfo("Account created and signed in.")
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
     private func saveGitHubToken() {
         let token = githubTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { return }
@@ -1118,6 +1038,38 @@ struct OnboardingView: View {
         githubTokenInput = ""
         hasSavedGitHubToken = false
         showTemporaryInfo("GitHub token removed from Keychain.")
+    }
+
+    private func maintenanceButton(
+        title: String,
+        systemImage: String,
+        detail: String,
+        enabled: Bool,
+        helpText: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 14, alignment: .center)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .lineLimit(1)
+                    Text(detail)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(RenewioTheme.mutedForeground)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SecondaryButtonStyle())
+        .disabled(!enabled)
+        .help(helpText)
     }
 
     private func clearCache() {
