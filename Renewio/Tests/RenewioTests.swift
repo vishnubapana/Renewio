@@ -502,13 +502,13 @@ final class RenewioTests: XCTestCase {
 
     // MARK: - Auth error mapping
 
-    func testAuthErrorMessageMapsInvalidCredentials() throws {
+    func testAuthErrorMessageAnonymousDisabled() throws {
         let data = try JSONSerialization.data(withJSONObject: [
-            "error_code": "invalid_credentials",
-            "msg": "Invalid login credentials",
+            "error_code": "anonymous_provider_disabled",
+            "msg": "Anonymous sign-ins are disabled",
         ])
         let message = SecurityClient.authErrorMessage(from: data, fallback: "fallback")
-        XCTAssertTrue(message.contains("Invalid email or password"))
+        XCTAssertTrue(message.contains("Anonymous sign-ins are disabled"))
     }
 
     func testAuthErrorMessagePrefersMsgWhenNoSpecialCode() throws {
@@ -520,13 +520,13 @@ final class RenewioTests: XCTestCase {
         XCTAssertEqual(message, "Something went wrong upstream")
     }
 
-    func testAuthErrorMessageEmailNotConfirmed() throws {
-        let data = try JSONSerialization.data(withJSONObject: [
-            "error_code": "email_not_confirmed",
-            "msg": "Email not confirmed",
-        ])
-        let message = SecurityClient.authErrorMessage(from: data, fallback: "fallback")
-        XCTAssertTrue(message.contains("Confirm email"))
+    func testSessionRecoveryPrefersRefreshOverAnonymousSignup() {
+        XCTAssertEqual(
+            SecurityClient.sessionRecoveryAction(refreshToken: "refresh-token-value"),
+            .refresh("refresh-token-value")
+        )
+        XCTAssertEqual(SecurityClient.sessionRecoveryAction(refreshToken: ""), .anonymousSignIn)
+        XCTAssertEqual(SecurityClient.sessionRecoveryAction(refreshToken: nil), .anonymousSignIn)
     }
 
     // MARK: - Work scratch cleanup

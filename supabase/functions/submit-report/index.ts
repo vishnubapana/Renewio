@@ -14,6 +14,18 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+function timingSafeEqualHex(a: string, b: string): boolean {
+  const left = a.toLowerCase().trim();
+  const right = b.toLowerCase().trim();
+  if (left.length !== right.length || left.length === 0) return false;
+  const enc = new TextEncoder();
+  const x = enc.encode(left);
+  const y = enc.encode(right);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i]! ^ y[i]!;
+  return diff === 0;
+}
+
 async function hmacHex(secret: string, body: ArrayBuffer): Promise<string> {
   const key = await crypto.subtle.importKey(
     "raw",
@@ -31,6 +43,15 @@ async function sha256Hex(body: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(dig)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const ALLOWED_ASSESSMENTS = new Set([
+  "incomplete",
+  "checks_passed",
+  "review_required",
+  "blocked",
+  "expired",
+  "revoked",
+]);
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -41,7 +62,7 @@ Deno.serve(async (req) => {
   const raw = await req.arrayBuffer();
   const provided = (req.headers.get("X-Renewio-Signature") || "").toLowerCase();
   const expected = await hmacHex(secret, raw);
-  if (!provided || provided !== expected) {
+  if (!provided || !timingSafeEqualHex(provided, expected)) {
     return json({ error: "invalid_signature" }, 401);
   }
 
@@ -60,6 +81,12 @@ Deno.serve(async (req) => {
   if (!jobId || !/^[a-f0-9]{64}$/.test(ipaSha)) {
     return json({ error: "invalid_report" }, 400);
   }
+  if (!ALLOWED_ASSESSMENTS.has(assessment)) {
+    return json({ error: "invalid_assessment_status" }, 400);
+  }
+  if (policyVersion !== "v1") {
+    return json({ error: "invalid_policy_version" }, 400);
+  }
 
   const admin = createClient(
     Deno.env.get("SUPABASE_URL")!,
@@ -69,6 +96,9 @@ Deno.serve(async (req) => {
   const { data: job } = await admin.from("scan_jobs").select("*").eq("id", jobId).maybeSingle();
   if (!job) return json({ error: "unknown_job" }, 404);
   if (job.artifact_id !== ipaSha) return json({ error: "artifact_mismatch" }, 400);
+  if (job.status !== "queued" && job.status !== "scanning") {
+    return json({ error: "job_not_accepting_reports", status: job.status }, 409);
+  }
 
   const reportSha = await sha256Hex(raw);
   const ttlDays = 30;
@@ -87,24 +117,23 @@ Deno.serve(async (req) => {
     })
     .select("*")
     .single();
-  if (saveErr) return json({ error: "save_failed", detail: saveErr.message }, 500);
+  if (saveErr) return json({ error: "save_failed" }, 500);
 
   const findings = Array.isArray(report.findings) ? report.findings as Record<string, unknown>[] : [];
   if (findings.length) {
-    const rows = findings.map((f) => ({
-      id: String(f.id),
+    const rows = findings.slice(0, 500).map((f) => ({
+      id: String(f.id).slice(0, 128),
       report_id: saved.id,
-      scanner: String(f.scanner || "unknown"),
-      severity: String(f.severity || "unknown"),
-      title: String(f.title || ""),
-      summary: f.summary ? String(f.summary) : null,
+      scanner: String(f.scanner || "unknown").slice(0, 64),
+      severity: String(f.severity || "unknown").slice(0, 32),
+      title: String(f.title || "").slice(0, 512),
+      summary: f.summary ? String(f.summary).slice(0, 4000) : null,
       override_eligible: f.override_eligible !== false,
       evidence: f.evidence || {},
     }));
     await admin.from("findings").upsert(rows);
   }
 
-  // Invalidate prior approvals if assessment worsened materially
   if (assessment === "blocked" || assessment === "review_required" || assessment === "incomplete") {
     await admin
       .from("user_approvals")

@@ -21,7 +21,14 @@ Signing credentials never leave the Mac. Shared reports are keyed by unsigned IP
 - [`supabase/`](supabase/) — Postgres migration, Edge Functions (`request-scan`, `submit-report`, `check-eligibility`, `record-approval`, `revoke-approval`, `scan-status`, `recheck-vulns`)
 - [`Renewio/Sources/Security/`](Renewio/Sources/Security/) — client, hasher, eligibility, approvals, IPA download
 
-Configure `RenewioSupabaseURL` + `RenewioSupabaseAnonKey` in Info.plist (or env). Sign in under Settings with **email + password** (turn Confirm email off on the Security-Scanner project so signup needs no SMTP). Create a **dedicated** Supabase project; do not apply migrations to unrelated apps. Prefer Pro (or keepalive) to avoid Free-tier pause.
+Configure `RenewioSupabaseURL` + `RenewioSupabaseAnonKey` in Info.plist (or env). The app uses **silent anonymous auth** (no login UI) — enable **Anonymous** under Supabase Auth → Providers on the Security-Scanner project. Create a **dedicated** Supabase project; do not apply migrations to unrelated apps. Prefer Pro (or keepalive) to avoid Free-tier pause.
+
+**Anonymous auth security posture** (migrations `20261201000000_anonymous_auth_hardening` + `20261202000000_edge_only_and_abuse_guards`):
+- Clients never use PostgREST — `anon`/`authenticated` have **zero** table grants; all access is via Edge Functions (`service_role`) with JWT or HMAC/cron secrets.
+- RLS ownership policies remain as defense in depth (`auth.uid()` for private rows).
+- `consume_scan_quota` enforces per-user daily + global hourly/daily caps (service_role only).
+- `request-scan` validates GitHub identity, verifies the public release before dispatch, and sanitizes errors; scanner workflow binds inputs via `env:` (no shell interpolation) and uses GitHub API `published_at` for age policy.
+- Client 401 recovery refreshes the Keychain refresh token before minting a new anonymous user.
 
 Offline same-artifact renew: 72h grace if last local assessment was Checks Passed (or Review Required with a stored approval). Upgrades fail closed when the backend is unreachable.
 

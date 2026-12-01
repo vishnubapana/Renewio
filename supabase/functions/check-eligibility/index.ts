@@ -35,20 +35,23 @@ Deno.serve(async (req) => {
   if (!userData.user) return json({ error: "unauthorized" }, 401);
   const userId = userData.user.id;
 
-  const body = await req.json();
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: "invalid_json" }, 400);
+  }
+
   const ipaSha = String(body.ipa_sha256 || "").toLowerCase();
   const policyVersion = String(body.policy_version || "v1");
   const isAuto = Boolean(body.is_auto_renew);
-  const offlineGraceHours = Number(body.offline_grace_hours ?? 72);
-  const localReportSha = body.local_report_sha256 ? String(body.local_report_sha256) : null;
-  const localAssessment = body.local_assessment_status ? String(body.local_assessment_status) : null;
-  const localCheckedAt = body.local_checked_at ? new Date(String(body.local_checked_at)) : null;
 
   if (!/^[a-f0-9]{64}$/.test(ipaSha)) return json({ error: "invalid_sha" }, 400);
+  if (policyVersion !== "v1") return json({ error: "invalid_policy_version" }, 400);
 
   const { data: job } = await admin
     .from("scan_jobs")
-    .select("*")
+    .select("id, status, artifact_id, policy_version")
     .eq("artifact_id", ipaSha)
     .eq("policy_version", policyVersion)
     .order("created_at", { ascending: false })
@@ -65,8 +68,6 @@ Deno.serve(async (req) => {
     .limit(1)
     .maybeSingle();
 
-  // Offline / backend path is client-side; here we always have backend.
-  // If no report yet:
   if (!report) {
     const scanStatus = job?.status || "not_scanned";
     if (scanStatus === "queued" || scanStatus === "scanning") {
@@ -95,25 +96,8 @@ Deno.serve(async (req) => {
         reasons: ["scan_failed"],
       });
     }
-    // Offline grace hint for client (same-artifact renew only)
-    if (localReportSha && localAssessment && localCheckedAt) {
-      const ageH = (Date.now() - localCheckedAt.getTime()) / 3600_000;
-      if (ageH <= offlineGraceHours &&
-        (localAssessment === "checks_passed" || localAssessment === "review_required")) {
-        return json({
-          scan_status: "succeeded",
-          assessment_status: localAssessment,
-          install_eligibility: localAssessment === "checks_passed" ? "allow" : "allow_with_approval",
-          report_id: null,
-          ipa_sha256: ipaSha,
-          limitations: ["using_local_cached_report"],
-          findings_summary: {},
-          user_approval: null,
-          reasons: ["offline_grace_candidate"],
-          offline_grace: true,
-        });
-      }
-    }
+    // Offline grace is client-side only when the backend is unreachable.
+    // Never return server-authoritative allow from unverified local_* claims.
     return json({
       scan_status: "not_scanned",
       assessment_status: null,
@@ -149,7 +133,7 @@ Deno.serve(async (req) => {
 
   const { data: approval } = await admin
     .from("user_approvals")
-    .select("*")
+    .select("id, expires_at")
     .eq("user_id", userId)
     .eq("artifact_id", ipaSha)
     .eq("report_id", report.id)

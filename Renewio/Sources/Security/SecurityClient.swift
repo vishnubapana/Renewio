@@ -55,7 +55,7 @@ enum SecurityClientError: LocalizedError {
         case .notConfigured:
             return "Security backend is not configured. Set RenewioSupabaseURL and RenewioSupabaseAnonKey."
         case .notSignedIn:
-            return "Sign in under Settings to use shared security scanning."
+            return "Could not start a security session. Check network and that Anonymous sign-ins are enabled in Supabase Auth."
         case let .http(code, body):
             return "Security API error (\(code)): \(body)"
         case .decoding:
@@ -68,57 +68,86 @@ enum SecurityClientError: LocalizedError {
     }
 }
 
+/// How to recover after a 401 from Edge Functions without minting a new anonymous user when possible.
+enum SessionRecoveryAction: Equatable {
+    case refresh(String)
+    case anonymousSignIn
+}
+
 @MainActor
 final class SecurityClient: ObservableObject {
     @Published private(set) var accessToken: String?
-    @Published private(set) var userEmail: String?
+    @Published private(set) var isReady = false
 
+    private var refreshToken: String?
     private let session: URLSession = .shared
+    private var ensureTask: Task<Void, Error>?
 
     init() {
         accessToken = KeychainStore.readSecurityAccessToken()
-        userEmail = KeychainStore.readSecurityUserEmail()
+        refreshToken = KeychainStore.readSecurityRefreshToken()
+        // Drop legacy email-password display; silent anonymous owns the session.
+        KeychainStore.deleteSecurityUserEmail()
     }
 
     var isSignedIn: Bool { accessToken != nil && !(accessToken?.isEmpty ?? true) }
 
-    func signUp(email: String, password: String) async throws {
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedEmail.isEmpty, !password.isEmpty else {
-            throw SecurityClientError.scanFailed("Enter an email and password.")
+    /// Ensures a usable JWT exists (restore, refresh, or silent anonymous sign-in).
+    func ensureSession() async throws {
+        if let existing = ensureTask {
+            try await existing.value
+            return
         }
-        guard let base = SecurityConfig.supabaseURL else { throw SecurityClientError.notConfigured }
-        try await postAuth(
-            url: base.appendingPathComponent("auth/v1/signup"),
-            body: ["email": trimmedEmail, "password": password],
-            emailHint: trimmedEmail,
-            fallbackError: "Could not create account."
-        )
+        let task = Task { @MainActor in
+            defer { ensureTask = nil }
+            try await self.ensureSessionUnconstrained()
+        }
+        ensureTask = task
+        try await task.value
     }
 
-    func signIn(email: String, password: String) async throws {
-        let trimmedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedEmail.isEmpty, !password.isEmpty else {
-            throw SecurityClientError.scanFailed("Enter an email and password.")
+    private func ensureSessionUnconstrained() async throws {
+        guard SecurityConfig.isConfigured else {
+            isReady = false
+            throw SecurityClientError.notConfigured
         }
+
+        if isSignedIn {
+            isReady = true
+            return
+        }
+
+        if let refresh = refreshToken, !refresh.isEmpty {
+            do {
+                try await refreshSession(refreshToken: refresh)
+                isReady = true
+                return
+            } catch {
+                clearSession()
+            }
+        }
+
+        try await signInAnonymously()
+        isReady = true
+    }
+
+    private func signInAnonymously() async throws {
+        guard let base = SecurityConfig.supabaseURL else { throw SecurityClientError.notConfigured }
+        let url = base.appendingPathComponent("auth/v1/signup")
+        let json = try await postAuthJSON(url: url, body: ["data": [String: Any]()])
+        try applyAuthJSON(json, fallbackError: "Anonymous sign-in failed. Enable Anonymous under Supabase Auth → Providers.")
+    }
+
+    private func refreshSession(refreshToken: String) async throws {
         guard let base = SecurityConfig.supabaseURL else { throw SecurityClientError.notConfigured }
         var components = URLComponents(url: base.appendingPathComponent("auth/v1/token"), resolvingAgainstBaseURL: false)
-        components?.queryItems = [URLQueryItem(name: "grant_type", value: "password")]
+        components?.queryItems = [URLQueryItem(name: "grant_type", value: "refresh_token")]
         guard let url = components?.url else { throw SecurityClientError.notConfigured }
-        try await postAuth(
-            url: url,
-            body: ["email": trimmedEmail, "password": password],
-            emailHint: trimmedEmail,
-            fallbackError: "Invalid email or password."
-        )
+        let json = try await postAuthJSON(url: url, body: ["refresh_token": refreshToken])
+        try applyAuthJSON(json, fallbackError: "Session refresh failed.")
     }
 
-    private func postAuth(
-        url: URL,
-        body: [String: String],
-        emailHint: String,
-        fallbackError: String
-    ) async throws {
+    private func postAuthJSON(url: URL, body: [String: Any]) async throws -> [String: Any] {
         guard let anon = SecurityConfig.supabaseAnonKey else {
             throw SecurityClientError.notConfigured
         }
@@ -132,29 +161,69 @@ final class SecurityClient: ObservableObject {
         guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw SecurityClientError.http(
                 (resp as? HTTPURLResponse)?.statusCode ?? 0,
-                Self.authErrorMessage(from: data, fallback: fallbackError)
+                Self.authErrorMessage(from: data, fallback: "Authentication failed.")
             )
         }
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SecurityClientError.decoding
         }
-        guard let access = json["access_token"] as? String, !access.isEmpty else {
-            // GoTrue often returns 200 for repeated signup with no session and no password update.
-            throw SecurityClientError.scanFailed(
-                "No session returned. If this email already exists, use Sign in (set a password in Supabase Auth → Users if you only used magic link before). Also turn Confirm email off under Auth → Providers."
-            )
-        }
-        let emailFromUser = (json["user"] as? [String: Any])?["email"] as? String
-        applySession(accessToken: access, email: emailFromUser ?? emailHint)
+        return json
     }
 
-    private func applySession(accessToken: String, email: String?) {
+    private func applyAuthJSON(_ json: [String: Any], fallbackError: String) throws {
+        guard let access = json["access_token"] as? String, !access.isEmpty else {
+            throw SecurityClientError.scanFailed(fallbackError)
+        }
+        let refresh = json["refresh_token"] as? String
+        applySession(accessToken: access, refreshToken: refresh)
+    }
+
+    private func applySession(accessToken: String, refreshToken: String?) {
         self.accessToken = accessToken
         KeychainStore.saveSecurityAccessToken(accessToken)
-        if let email, !email.isEmpty {
-            userEmail = email
-            KeychainStore.saveSecurityUserEmail(email)
+        if let refreshToken, !refreshToken.isEmpty {
+            self.refreshToken = refreshToken
+            KeychainStore.saveSecurityRefreshToken(refreshToken)
         }
+        KeychainStore.deleteSecurityUserEmail()
+    }
+
+    private func clearSession() {
+        accessToken = nil
+        refreshToken = nil
+        isReady = false
+        KeychainStore.clearSecuritySession()
+    }
+
+    /// On 401: drop the access token only, then refresh. Mint a new anonymous user only if refresh fails.
+    private func recoverSessionAfterUnauthorized() async throws {
+        accessToken = nil
+        KeychainStore.deleteSecurityAccessToken()
+        isReady = false
+
+        switch Self.sessionRecoveryAction(refreshToken: refreshToken) {
+        case let .refresh(token):
+            do {
+                try await refreshSession(refreshToken: token)
+                isReady = true
+                return
+            } catch {
+                clearSession()
+            }
+        case .anonymousSignIn:
+            clearSession()
+        }
+
+        try await signInAnonymously()
+        isReady = true
+    }
+
+    /// Prefer refresh over anonymous re-signup so the Mac keeps the same user_id / approvals.
+    nonisolated static func sessionRecoveryAction(refreshToken: String?) -> SessionRecoveryAction {
+        if let refreshToken, !refreshToken.isEmpty {
+            return .refresh(refreshToken)
+        }
+        return .anonymousSignIn
     }
 
     /// Prefer GoTrue `msg` / `error_description`.
@@ -168,25 +237,10 @@ final class SecurityClient: ObservableObject {
             ?? (json["error_description"] as? String)
             ?? (json["message"] as? String)
             ?? fallback
-        if code == "email_not_confirmed" {
-            return "Email not confirmed. Turn off Confirm email in Supabase Auth → Providers, or confirm the account in the dashboard."
-        }
-        if code == "user_already_exists" || msg.lowercased().contains("already registered") {
-            return "Account already exists. Use Sign in. If you only used magic link before, set a password in Supabase Auth → Users."
-        }
-        if code == "invalid_credentials" {
-            return "Invalid email or password. If Create account said the user already exists, set a password in Supabase Auth → Users, then Sign in."
-        }
-        if code == "over_email_send_rate_limit" || msg.lowercased().contains("rate limit") {
-            return "Email rate limit hit. Password auth should not need mail — check Auth → Providers → Confirm email is off."
+        if code == "anonymous_provider_disabled" {
+            return "Anonymous sign-ins are disabled. Enable Anonymous under Supabase Auth → Providers."
         }
         return msg
-    }
-
-    func signOut() {
-        accessToken = nil
-        userEmail = nil
-        KeychainStore.deleteSecurityAccessToken()
     }
 
     func requestScan(_ body: ScanRequestBody) async throws -> ScanRequestResponse {
@@ -277,6 +331,11 @@ final class SecurityClient: ObservableObject {
     }
 
     private func postFunctionRaw(name: String, bodyData: Data) async throws -> Data {
+        try await ensureSession()
+        return try await performFunctionRequest(name: name, bodyData: bodyData, allowRetry: true)
+    }
+
+    private func performFunctionRequest(name: String, bodyData: Data, allowRetry: Bool) async throws -> Data {
         guard let base = SecurityConfig.supabaseURL, let anon = SecurityConfig.supabaseAnonKey else {
             throw SecurityClientError.notConfigured
         }
@@ -292,6 +351,10 @@ final class SecurityClient: ObservableObject {
         req.httpBody = bodyData
         let (data, resp) = try await session.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw SecurityClientError.http(0, "") }
+        if http.statusCode == 401, allowRetry {
+            try await recoverSessionAfterUnauthorized()
+            return try await performFunctionRequest(name: name, bodyData: bodyData, allowRetry: false)
+        }
         guard (200..<300).contains(http.statusCode) else {
             throw SecurityClientError.http(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
