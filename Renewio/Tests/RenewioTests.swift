@@ -520,6 +520,15 @@ final class RenewioTests: XCTestCase {
         XCTAssertEqual(message, "Something went wrong upstream")
     }
 
+    func testSessionRecoveryPrefersRefreshOverAnonymousSignup() {
+        XCTAssertEqual(
+            SecurityClient.sessionRecoveryAction(refreshToken: "refresh-token-value"),
+            .refresh("refresh-token-value")
+        )
+        XCTAssertEqual(SecurityClient.sessionRecoveryAction(refreshToken: ""), .anonymousSignIn)
+        XCTAssertEqual(SecurityClient.sessionRecoveryAction(refreshToken: nil), .anonymousSignIn)
+    }
+
     // MARK: - Work scratch cleanup
 
     func testClearWorkScratchRemovesBulkyDirs() throws {

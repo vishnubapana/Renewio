@@ -14,6 +14,9 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -33,12 +36,20 @@ Deno.serve(async (req) => {
   if (!userData.user) return json({ error: "unauthorized" }, 401);
   const userId = userData.user.id;
 
-  const body = await req.json();
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: "invalid_json" }, 400);
+  }
+
   const ipaSha = String(body.ipa_sha256 || "").toLowerCase();
   const reportId = String(body.report_id || "");
-  const findingIds: string[] = Array.isArray(body.finding_ids) ? body.finding_ids.map(String) : [];
+  const rawFindingIds = Array.isArray(body.finding_ids) ? body.finding_ids : [];
+  if (rawFindingIds.length > 200) return json({ error: "invalid_request" }, 400);
+  const findingIds: string[] = rawFindingIds.map((v) => String(v).slice(0, 128));
 
-  if (!/^[a-f0-9]{64}$/.test(ipaSha) || !reportId) {
+  if (!/^[a-f0-9]{64}$/.test(ipaSha) || !UUID_RE.test(reportId)) {
     return json({ error: "invalid_request" }, 400);
   }
 
@@ -53,9 +64,8 @@ Deno.serve(async (req) => {
   const { data: findings } = await admin.from("findings").select("*").eq("report_id", reportId);
   const nonOverride = (findings || []).filter((f) => f.override_eligible === false);
   if (nonOverride.length > 0 && report.assessment_status === "review_required") {
-    // Still allow if only override-eligible elevated findings exist; block if any non-override elevated
     const blocking = nonOverride.filter((f) => ["high", "critical"].includes(f.severity));
-    if (blocking.length) return json({ error: "contains_non_overridable_findings", findings: blocking }, 400);
+    if (blocking.length) return json({ error: "contains_non_overridable_findings" }, 400);
   }
 
   const expires = new Date(Date.now() + 30 * 86400_000).toISOString();
@@ -68,9 +78,9 @@ Deno.serve(async (req) => {
       finding_ids: findingIds,
       expires_at: expires,
     })
-    .select("*")
+    .select("id, user_id, artifact_id, report_id, expires_at, created_at")
     .single();
-  if (error) return json({ error: "save_failed", detail: error.message }, 500);
+  if (error) return json({ error: "save_failed" }, 500);
 
   await admin.from("audit_events").insert({
     actor_user_id: userId,

@@ -14,6 +14,9 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "GET") return json({ error: "method_not_allowed" }, 405);
@@ -35,14 +38,19 @@ Deno.serve(async (req) => {
 
   const admin = createClient(supabaseUrl, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
 
-  let job = null;
+  let job: { id: string; status: string; error: string | null } | null = null;
   if (jobId) {
-    const { data } = await admin.from("scan_jobs").select("*").eq("id", jobId).maybeSingle();
+    if (!UUID_RE.test(jobId)) return json({ error: "invalid_job_id" }, 400);
+    const { data } = await admin
+      .from("scan_jobs")
+      .select("id, status, error")
+      .eq("id", jobId)
+      .maybeSingle();
     job = data;
   } else if (/^[a-f0-9]{64}$/.test(ipaSha)) {
     const { data } = await admin
       .from("scan_jobs")
-      .select("*")
+      .select("id, status, error")
       .eq("artifact_id", ipaSha)
       .order("created_at", { ascending: false })
       .limit(1)
@@ -60,11 +68,16 @@ Deno.serve(async (req) => {
     .eq("job_id", job.id)
     .maybeSingle();
 
+  // Sanitize: never return requested_by or raw internal error dumps.
+  const publicError = job.error && !job.error.includes("{") && job.error.length < 80
+    ? job.error
+    : (job.error ? "scan_failed" : null);
+
   return json({
     job_id: job.id,
     status: job.status,
     scan_status: job.status,
-    error: job.error,
+    error: publicError,
     report,
   });
 });

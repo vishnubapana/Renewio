@@ -14,6 +14,9 @@ function json(body: unknown, status = 200): Response {
   });
 }
 
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST") return json({ error: "method_not_allowed" }, 405);
@@ -32,9 +35,15 @@ Deno.serve(async (req) => {
   const { data: userData } = await userSb.auth.getUser();
   if (!userData.user) return json({ error: "unauthorized" }, 401);
 
-  const body = await req.json();
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return json({ error: "invalid_json" }, 400);
+  }
+
   const approvalId = String(body.approval_id || "");
-  if (!approvalId) return json({ error: "invalid_request" }, 400);
+  if (!UUID_RE.test(approvalId)) return json({ error: "invalid_request" }, 400);
 
   const { data: row } = await admin.from("user_approvals").select("*").eq("id", approvalId).maybeSingle();
   if (!row || row.user_id !== userData.user.id) return json({ error: "not_found" }, 404);

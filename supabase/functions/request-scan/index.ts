@@ -15,13 +15,24 @@ function json(body: unknown, status = 200): Response {
 }
 
 const DAILY_QUOTA = 20;
+const GLOBAL_HOURLY = 30;
+const GLOBAL_DAILY = 100;
 const POLICY = "v1";
 const BUNDLE = "1.0.0";
-const TERMINAL = new Set(["failed", "timed_out", "succeeded"]);
+const FAIL_COOLDOWN_MS = 10 * 60_000;
+const ALLOWED_POLICIES = new Set(["v1"]);
+
+const OWNER_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const REPO_RE = /^[A-Za-z0-9._-]{1,100}$/;
+const TAG_RE = /^[A-Za-z0-9._/@+-]{1,128}$/;
+const COMMIT_RE = /^[a-f0-9]{7,40}$/i;
+const ASSET_ID_RE = /^[0-9]{1,20}$/;
 
 type JobRow = {
   id: string;
   status: string;
+  updated_at?: string;
+  completed_at?: string | null;
   [key: string]: unknown;
 };
 
@@ -35,6 +46,67 @@ type DispatchInputs = {
   policyVersion: string;
   publishedAt: string | null;
 };
+
+type GitHubRelease = {
+  published_at: string | null;
+  asset_id: string | null;
+  asset_name: string | null;
+};
+
+async function verifyPublicRelease(
+  owner: string,
+  repo: string,
+  tag: string,
+  preferredAssetId: string | null,
+): Promise<{ ok: true; release: GitHubRelease } | { ok: false; error: string }> {
+  const url = `https://api.github.com/repos/${owner}/${repo}/releases/tags/${encodeURIComponent(tag)}`;
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "User-Agent": "Renewio-request-scan",
+  };
+  const token = Deno.env.get("GITHUB_DISPATCH_TOKEN");
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  let resp: Response;
+  try {
+    resp = await fetch(url, { headers });
+  } catch {
+    return { ok: false, error: "github_unreachable" };
+  }
+
+  if (resp.status === 404) return { ok: false, error: "release_not_found" };
+  if (!resp.ok) return { ok: false, error: "github_release_lookup_failed" };
+
+  let body: {
+    published_at?: string | null;
+    assets?: Array<{ id?: number; name?: string }>;
+  };
+  try {
+    body = await resp.json();
+  } catch {
+    return { ok: false, error: "github_release_invalid" };
+  }
+
+  const assets = Array.isArray(body.assets) ? body.assets : [];
+  let chosen = preferredAssetId
+    ? assets.find((a) => String(a.id) === preferredAssetId)
+    : undefined;
+  if (!chosen) {
+    const ipas = assets.filter((a) => String(a.name || "").toLowerCase().endsWith(".ipa"));
+    const unsigned = ipas.filter((a) => String(a.name || "").toLowerCase().includes("unsigned"));
+    chosen = (unsigned[0] || ipas[0]) as { id?: number; name?: string } | undefined;
+  }
+  if (!chosen) return { ok: false, error: "release_missing_ipa" };
+
+  return {
+    ok: true,
+    release: {
+      published_at: body.published_at ? String(body.published_at) : null,
+      asset_id: chosen.id != null ? String(chosen.id) : null,
+      asset_name: chosen.name ? String(chosen.name) : null,
+    },
+  };
+}
 
 async function resetTerminalJob(
   admin: SupabaseClient,
@@ -52,10 +124,17 @@ async function resetTerminalJob(
       updated_at: new Date().toISOString(),
     })
     .eq("id", jobId)
-    .select("*")
+    .select("id, status, updated_at, completed_at")
     .single();
   if (error || !data) return null;
   return data as JobRow;
+}
+
+function canResetFailedJob(job: JobRow): boolean {
+  const stamp = job.completed_at || job.updated_at;
+  if (!stamp) return true;
+  const age = Date.now() - new Date(String(stamp)).getTime();
+  return Number.isFinite(age) && age >= FAIL_COOLDOWN_MS;
 }
 
 async function dispatchScan(
@@ -100,32 +179,35 @@ async function dispatchScan(
             expected_sha256: inputs.ipaSha,
             policy_version: inputs.policyVersion,
             callback_url: callbackUrl,
-            published_at: inputs.publishedAt || "",
+            // Age policy uses GitHub API published_at inside the workflow.
+            published_at: "",
           },
         }),
       },
     );
     if (!resp.ok) {
-      const detail = await resp.text();
+      console.error("gha_dispatch_failed", jobId, resp.status);
       await admin.from("scan_jobs").update({
         status: "failed",
-        error: `gha_dispatch_failed: ${detail.slice(0, 500)}`,
+        error: "gha_dispatch_failed",
         updated_at: new Date().toISOString(),
+        completed_at: new Date().toISOString(),
       }).eq("id", jobId);
-      return json({ error: "gha_dispatch_failed", detail }, 502);
+      return json({ error: "gha_dispatch_failed" }, 502);
     }
     await admin.from("scan_jobs").update({
       status: "scanning",
       updated_at: new Date().toISOString(),
     }).eq("id", jobId);
   } catch (e) {
-    const detail = String(e);
+    console.error("gha_dispatch_exception", jobId, String(e));
     await admin.from("scan_jobs").update({
       status: "failed",
-      error: detail,
+      error: "gha_dispatch_failed",
       updated_at: new Date().toISOString(),
+      completed_at: new Date().toISOString(),
     }).eq("id", jobId);
-    return json({ error: "gha_dispatch_failed", detail }, 502);
+    return json({ error: "gha_dispatch_failed" }, 502);
   }
 
   return null;
@@ -161,27 +243,59 @@ Deno.serve(async (req) => {
   const owner = String(body.github_owner || "");
   const repo = String(body.github_repo || "");
   const tag = String(body.release_tag || "");
-  const commit = body.source_commit ? String(body.source_commit) : null;
-  const assetId = body.asset_id != null ? String(body.asset_id) : null;
-  const assetName = body.asset_name ? String(body.asset_name) : null;
-  const publishedAt = body.published_at ? String(body.published_at) : null;
+  const commitRaw = body.source_commit != null ? String(body.source_commit).trim() : "";
+  const assetIdRaw = body.asset_id != null ? String(body.asset_id).trim() : "";
   const policyVersion = String(body.policy_version || POLICY);
 
-  if (!/^[a-f0-9]{64}$/.test(ipaSha) || !owner || !repo || !tag) {
+  if (!/^[a-f0-9]{64}$/.test(ipaSha)) {
     return json({ error: "invalid_artifact_identity" }, 400);
   }
+  if (!OWNER_RE.test(owner) || !REPO_RE.test(repo) || repo === "." || repo === "..") {
+    return json({ error: "invalid_artifact_identity" }, 400);
+  }
+  if (!TAG_RE.test(tag) || tag.includes("..")) {
+    return json({ error: "invalid_artifact_identity" }, 400);
+  }
+  if (commitRaw && !COMMIT_RE.test(commitRaw)) {
+    return json({ error: "invalid_artifact_identity" }, 400);
+  }
+  if (assetIdRaw && !ASSET_ID_RE.test(assetIdRaw)) {
+    return json({ error: "invalid_artifact_identity" }, 400);
+  }
+  if (!ALLOWED_POLICIES.has(policyVersion)) {
+    return json({ error: "invalid_policy_version" }, 400);
+  }
 
-  // Quota
-  const day = new Date().toISOString().slice(0, 10);
-  const { data: quota } = await admin.from("scan_quotas").select("*").eq("user_id", userId).maybeSingle();
-  if (quota && quota.day === day && quota.request_count >= DAILY_QUOTA) {
-    return json({ error: "daily_quota_exceeded", limit: DAILY_QUOTA }, 429);
+  const commit = commitRaw || null;
+  const preferredAssetId = assetIdRaw || null;
+
+  // Verify public GitHub release exists and has an IPA before spending quota/GHA.
+  const verified = await verifyPublicRelease(owner, repo, tag, preferredAssetId);
+  if (!verified.ok) {
+    return json({ error: verified.error }, 400);
   }
-  if (!quota || quota.day !== day) {
-    await admin.from("scan_quotas").upsert({ user_id: userId, day, request_count: 1 });
-  } else {
-    await admin.from("scan_quotas").update({ request_count: quota.request_count + 1 }).eq("user_id", userId);
+
+  // Atomic per-user + global caps
+  const { data: quotaResult, error: quotaErr } = await admin.rpc("consume_scan_quota", {
+    p_user_id: userId,
+    p_user_limit: DAILY_QUOTA,
+    p_global_hourly_limit: GLOBAL_HOURLY,
+    p_global_daily_limit: GLOBAL_DAILY,
+  });
+  if (quotaErr) {
+    console.error("quota_rpc_failed", quotaErr.message);
+    return json({ error: "quota_check_failed" }, 500);
   }
+  const quota = quotaResult as { ok?: boolean; error?: string; limit?: number } | null;
+  if (!quota?.ok) {
+    const code = quota?.error || "daily_quota_exceeded";
+    const status = code.startsWith("global_") || code === "daily_quota_exceeded" ? 429 : 400;
+    return json({ error: code, limit: quota?.limit }, status);
+  }
+
+  const publishedAt = verified.release.published_at;
+  const assetId = preferredAssetId || verified.release.asset_id;
+  const assetName = verified.release.asset_name;
 
   // Upsert repo / release / artifact
   const { data: repoRow, error: repoErr } = await admin
@@ -192,7 +306,7 @@ Deno.serve(async (req) => {
     )
     .select("*")
     .single();
-  if (repoErr) return json({ error: "repo_upsert_failed", detail: repoErr.message }, 500);
+  if (repoErr) return json({ error: "repo_upsert_failed" }, 500);
 
   const { data: releaseRow, error: relErr } = await admin
     .from("releases")
@@ -209,7 +323,7 @@ Deno.serve(async (req) => {
     )
     .select("*")
     .single();
-  if (relErr) return json({ error: "release_upsert_failed", detail: relErr.message }, 500);
+  if (relErr) return json({ error: "release_upsert_failed" }, 500);
 
   await admin.from("artifacts").upsert({ ipa_sha256: ipaSha, release_id: releaseRow.id });
 
@@ -255,7 +369,7 @@ Deno.serve(async (req) => {
   // In-flight job?
   const { data: inflight } = await admin
     .from("scan_jobs")
-    .select("*")
+    .select("id, status")
     .eq("dedupe_key", dedupeKey)
     .in("status", ["queued", "scanning"])
     .maybeSingle();
@@ -270,16 +384,20 @@ Deno.serve(async (req) => {
     });
   }
 
-  // Reuse terminal row for this dedupe_key (unique constraint) instead of insert-failing forever.
   const { data: existingJob } = await admin
     .from("scan_jobs")
-    .select("*")
+    .select("id, status, updated_at, completed_at")
     .eq("dedupe_key", dedupeKey)
     .maybeSingle();
 
   let job: JobRow | null = null;
 
-  if (existingJob && TERMINAL.has(String(existingJob.status))) {
+  // Never reset succeeded jobs when a valid report path already handled above.
+  // Only allow failed/timed_out reset after cooldown.
+  if (existingJob && (existingJob.status === "failed" || existingJob.status === "timed_out")) {
+    if (!canResetFailedJob(existingJob as JobRow)) {
+      return json({ error: "scan_cooldown", retry_after_seconds: 600 }, 429);
+    }
     job = await resetTerminalJob(admin, existingJob.id, userId);
     if (!job) return json({ error: "job_reset_failed" }, 500);
   } else if (!existingJob) {
@@ -293,13 +411,16 @@ Deno.serve(async (req) => {
         dedupe_key: dedupeKey,
         requested_by: userId,
       })
-      .select("*")
+      .select("id, status, updated_at, completed_at")
       .single();
 
     if (jobErr) {
-      // Race: another insert won — re-read and handle.
-      const { data: raced } = await admin.from("scan_jobs").select("*").eq("dedupe_key", dedupeKey).maybeSingle();
-      if (!raced) return json({ error: "job_create_failed", detail: jobErr.message }, 500);
+      const { data: raced } = await admin
+        .from("scan_jobs")
+        .select("id, status, updated_at, completed_at")
+        .eq("dedupe_key", dedupeKey)
+        .maybeSingle();
+      if (!raced) return json({ error: "job_create_failed" }, 500);
 
       if (raced.status === "queued" || raced.status === "scanning") {
         return json({
@@ -311,17 +432,19 @@ Deno.serve(async (req) => {
         });
       }
 
-      if (TERMINAL.has(String(raced.status))) {
+      if (raced.status === "failed" || raced.status === "timed_out") {
+        if (!canResetFailedJob(raced as JobRow)) {
+          return json({ error: "scan_cooldown", retry_after_seconds: 600 }, 429);
+        }
         job = await resetTerminalJob(admin, raced.id, userId);
         if (!job) return json({ error: "job_reset_failed" }, 500);
       } else {
-        return json({ error: "job_create_failed", detail: jobErr.message }, 500);
+        return json({ error: "job_create_failed" }, 500);
       }
     } else {
       job = inserted as JobRow;
     }
   } else {
-    // Unexpected non-terminal, non-inflight status — treat as race return.
     return json({
       job_id: existingJob.id,
       status: existingJob.status,
