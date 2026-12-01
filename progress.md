@@ -1,6 +1,6 @@
 # Renewio
 
-Status: **implemented** (updated 2026-11-24). **v1.5.0** ships the shared pre-install security gate (Supabase + GHA), email/password security sign-in, per-app Auto-update, and pinned-tag age overrides. Native macOS menu bar app that downloads unsigned IPAs from configurable GitHub repos (or local `.ipa` files), refreshes free/paid Xcode Personal Team profiles with Apple CLI tools, resigns apps, and installs them on paired Apple TV / iPhone / iPad devices via `devicectl`. Tracks each app per device with real provisioning profile expiry countdowns and local expiry notifications.
+Status: **implemented** (updated 2026-12-01). **v1.5.1** ships silent anonymous security auth (no login UI), anonymous auth hardening (edge-only grants, global scan quotas, GHA input binding), CI on macOS 15, IPA cache retention (keep 2), work-scratch cleanup, and scrollable security review details. **v1.5.0** introduced the shared pre-install security gate (Supabase + GHA), per-app Auto-update, and pinned-tag age overrides. Native macOS menu bar app that downloads unsigned IPAs from configurable GitHub repos (or local `.ipa` files), refreshes free/paid Xcode Personal Team profiles with Apple CLI tools, resigns apps, and installs them on paired Apple TV / iPhone / iPad devices via `devicectl`. Tracks each app per device with real provisioning profile expiry countdowns and local expiry notifications.
 
 ## Shared security verification (Supabase + GHA)
 
