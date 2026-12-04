@@ -43,6 +43,8 @@ bash "$ROOT/adapters/osv_scanner.sh" "$SOURCE" "$ADAPTERS/osv_scanner.json" || t
 python3 "$ROOT/adapters/ipa_light.py" "$IPA" "$ADAPTERS/ipa_light.json"
 
 ACTUAL="$(python3 -c "import json; print(json.load(open('$ADAPTERS/identity.json')).get('ipa_sha256') or '')")"
+PUBLISHED_JSON="null"
+[[ -n "$PUBLISHED" ]] && PUBLISHED_JSON="\"$PUBLISHED\""
 cat > "$WORK/artifact.json" <<EOF
 {
   "ipa_sha256": "$ACTUAL",
@@ -52,7 +54,7 @@ cat > "$WORK/artifact.json" <<EOF
   "source_commit": null,
   "asset_id": null,
   "asset_name": "$(basename "$IPA")",
-  "published_at": ${PUBLISHED:+\"$PUBLISHED\"}${PUBLISHED:-null}
+  "published_at": $PUBLISHED_JSON
 }
 EOF
 
