@@ -604,6 +604,8 @@ private struct AppInstallCard: View {
     }
 
     private var errorLog: String {
+        let perInstall = model.renewRunner.logByInstallID[install.id]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !perInstall.isEmpty { return perInstall }
         let inMemory = model.renewRunner.logTail.trimmingCharacters(in: .whitespacesAndNewlines)
         if !inMemory.isEmpty { return inMemory }
         return RenewRunner.recentErrorLogExcerpt()

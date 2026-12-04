@@ -59,6 +59,9 @@ final class RenewRunner: ObservableObject {
     @Published private(set) var status: RenewStatus = .idle
     @Published private(set) var downloadProgress: DownloadProgress?
     @Published private(set) var logTail: String = ""
+    /// Per-install log buffers (keyed by `TrackedAppInstall.id`) so failure
+    /// cards show only their own run's output — never another app's tail.
+    @Published private(set) var logByInstallID: [UUID: String] = [:]
     @Published private(set) var activeInstallID: UUID?
 
     typealias SuccessCallback = (UUID, String, String?, String?, String?) -> Void
@@ -137,6 +140,7 @@ final class RenewRunner: ObservableObject {
     }
 
     /// Surfaces a pre-install gate failure (age / resolve) on the install card without starting a process.
+    /// Seeds a self-describing log for this install so the card never shows another app's log tail.
     func surfacePreflightFailure(install: TrackedAppInstall, message: String) {
         guard !isRunning else { return }
         queue = []
@@ -145,6 +149,14 @@ final class RenewRunner: ObservableObject {
         currentInstallName = install.name
         downloadProgress = nil
         status = .failure(stage: "security", message: message)
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let header = """
+        [STAGE] security|Preflight check
+        [INFO] \(stamp) · \(install.name) (device \(install.deviceID))
+        [ERROR] \(message)
+        """
+        logByInstallID[install.id] = nil
+        appendLog(header + "\n")
     }
 
     private func start(install: TrackedAppInstall, device: TrackedDevice, teamID: String) {
@@ -157,6 +169,7 @@ final class RenewRunner: ObservableObject {
         downloadProgress = nil
         status = .running(stage: nil, detail: "Starting…")
         logTail = ""
+        logByInstallID[install.id] = ""
 
         rotateLogIfNeeded()
 
@@ -266,6 +279,9 @@ final class RenewRunner: ObservableObject {
         if !isRunning {
             status = .idle
             downloadProgress = nil
+            if let id = activeInstallID {
+                logByInstallID[id] = nil
+            }
             activeInstallID = nil
         }
     }
@@ -490,6 +506,10 @@ final class RenewRunner: ObservableObject {
 
     private func appendLog(_ text: String) {
         logTail = String((logTail + text).suffix(8000))
+        if let id = activeInstallID {
+            let combined = (logByInstallID[id] ?? "") + text
+            logByInstallID[id] = String(combined.suffix(8000))
+        }
         if let data = text.data(using: .utf8) {
             if FileManager.default.fileExists(atPath: logURL.path) {
                 if let handle = try? FileHandle(forWritingTo: logURL) {
