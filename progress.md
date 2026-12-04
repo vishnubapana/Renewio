@@ -2,6 +2,10 @@
 
 Status: **implemented** (updated 2026-12-03). **v1.5.1** ships silent anonymous security auth (no login UI), anonymous auth hardening (edge-only grants, global scan quotas, GHA input binding), CI on macOS 15, IPA cache retention (keep 2), work-scratch cleanup, and scrollable security review details. **v1.5.0** introduced the shared pre-install security gate (Supabase + GHA), per-app Auto-update, and pinned-tag age overrides. Native macOS menu bar app that downloads unsigned IPAs from configurable GitHub repos (or local `.ipa` files), refreshes free/paid Xcode Personal Team profiles with Apple CLI tools, resigns apps, and installs them on paired Apple TV / iPhone / iPad devices via `devicectl`. Tracks each app per device with real provisioning profile expiry countdowns and local expiry notifications.
 
+## Rebrand (2026-12-03) — owner `vishnubapana` → `wis3monk3y`
+
+Repo transferred to the pseudonym account; commit authors rewritten to `wis3monk3y <wis3monk3y@users.noreply.github.com>` via `git filter-repo` (names/emails + `vishnubapana/` merge-message refs scrubbed); `origin` repointed to `git@github.com:wis3monk3y/Renewio.git`; README badge/Release/Issues URLs repointed. Old account to be deleted/renamed by owner last.
+
 ## App icon + README pitch (2026-12-03)
 
 - **Icon:** full-bleed opaque 1024 master in [`Renewio/Resources/renewio-icon-1024.png`](Renewio/Resources/renewio-icon-1024.png) — slate gradient (#1C1C27 → #0E0E15), amber renewal ring + clock hand/dot (#F59E0B), 8% white hairline. No baked squircle (old PNG had pure-white corners at 255,255,255 — the "white sides" in Launchpad); glyph fills ~70% of safe area and stays legible at 16px. Regenerated into `AppIcon.iconset/`, `Assets.xcassets/AppIcon.appiconset/`, and `AppIcon.icns` (rebuilt via embedded-PNG `icns` writer; `iconutil` rejects this iconset on macOS 27 with "Invalid Iconset"). Menu-bar normal state switched to `arrow.clockwise.circle` to echo the single-loop tile.

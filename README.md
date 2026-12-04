@@ -9,13 +9,13 @@
 Renew unsigned IPAs from GitHub for Apple TV, iPhone, and iPad —
 resigned with your Xcode Personal Team, no developer account needed.
 
-[![Latest release](https://img.shields.io/badge/release-v1.5.1-ffd21e?style=flat-square)](https://github.com/vishnubapana/Renewio/releases)
-[![macOS](https://img.shields.io/badge/macOS-14%2B-1A1A24?style=flat-square)](https://github.com/vishnubapana/Renewio/releases)
-[![Devices](https://img.shields.io/badge/Apple%20TV%20%7C%20iPhone%20%7C%20iPad-F59E0B?style=flat-square)](https://github.com/vishnubapana/Renewio/releases)
+[![Latest release](https://img.shields.io/badge/release-v1.5.1-ffd21e?style=flat-square)](https://github.com/wis3monk3y/Renewio/releases)
+[![macOS](https://img.shields.io/badge/macOS-14%2B-1A1A24?style=flat-square)](https://github.com/wis3monk3y/Renewio/releases)
+[![Devices](https://img.shields.io/badge/Apple%20TV%20%7C%20iPhone%20%7C%20iPad-F59E0B?style=flat-square)](https://github.com/wis3monk3y/Renewio/releases)
 
 <br />
 
-<a href="https://github.com/vishnubapana/Renewio/releases"><strong>Download for Mac — v1.5.1</strong></a>
+<a href="https://github.com/wis3monk3y/Renewio/releases"><strong>Download for Mac — v1.5.1</strong></a>
 
 <img src="docs/screenshots/popover.png" alt="Renewio menu-bar popover showing Nuvio TV Active 4d 1h and Aether TV Renew soon 1d 11h, with Renew all button" width="360" />
 
@@ -41,7 +41,7 @@ Add a device and an app once. No re-signing by hand, no calendar reminders.
 
 ## Install
 
-Download the latest `.dmg` from [Releases](https://github.com/vishnubapana/Renewio/releases), open it, and drag **Renewio** into Applications.
+Download the latest `.dmg` from [Releases](https://github.com/wis3monk3y/Renewio/releases), open it, and drag **Renewio** into Applications.
 
 Or build from source:
 
@@ -111,6 +111,6 @@ Personal / private use unless otherwise noted.
 
 Built for people who sideload to Apple TV and don't want to re-sign every week.
 
-[Releases](https://github.com/vishnubapana/Renewio/releases) · [Issues](https://github.com/vishnubapana/Renewio/issues)
+[Releases](https://github.com/wis3monk3y/Renewio/releases) · [Issues](https://github.com/wis3monk3y/Renewio/issues)
 
 </div>
