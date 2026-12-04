@@ -4,7 +4,7 @@ Status: **implemented** (updated 2026-12-03). **v1.5.1** ships silent anonymous 
 
 ## Rebrand (2026-12-03) — owner `vishnubapana` → `wis3monk3y`
 
-Repo transferred to the pseudonym account; commit authors rewritten to `wis3monk3y <wis3monk3y@users.noreply.github.com>` via `git filter-repo` (names/emails + `vishnubapana/` merge-message refs scrubbed); `origin` repointed to `git@github.com:wis3monk3y/Renewio.git`; README badge/Release/Issues URLs repointed. Old account to be deleted/renamed by owner last.
+Repo transferred to the pseudonym account; commit authors rewritten to the canonical `wis3monk3y <364703814+wis3monk3y@users.noreply.github.com>` via `git filter-repo` (header-only pass missed `Co-authored-by: Vishnu Bapanapalli <vishnubapana@users.noreply.github.com>` trailers on 4 Cursor Agent commits `bafac40`/`1624f21`/`a5c0a5f`/`e62997e` — second message-callback pass replaced those trailers, which is what `Contributors #3` and the `vishnubapana Vishnu` hover tooltip were fed by); `v1.5.0` orphan ref rewritten + force-pushed; 7 stale `cursor/*` branches deleted locally and remotely; `origin` repointed to `git@github.com:wis3monk3y/Renewio.git`; README badge/Release/Issues URLs repointed. Verified: `git log origin/main --format='%H %s%n%b'` sweep returns zero `vishnu|bapanapalli|vishnubapana` hits and Contributors API shows only `wis3monk3y: 32 + cursoragent: 4`. Old account to be deleted/renamed by owner last.
 
 ## App icon + README pitch (2026-12-03)
 
