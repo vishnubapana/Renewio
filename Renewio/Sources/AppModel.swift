@@ -13,7 +13,8 @@ enum MenuBarUrgency: Equatable {
     var systemImage: String {
         switch self {
         // Keep these to SF Symbols that ship with macOS 14+ — invalid names blank the menu bar item.
-        case .normal: return "arrow.triangle.2.circlepath"
+        // Normal echoes the app tile (single circular renew loop + clock); running is its filled variant.
+        case .normal: return "arrow.clockwise.circle"
         case .running: return "arrow.clockwise.circle.fill"
         case .warning: return "exclamationmark.circle.fill"
         case .expired: return "exclamationmark.triangle.fill"
