@@ -8,6 +8,7 @@ Repos transferred to the pseudonym account; commit authors rewritten to the cano
 
 ## Security scanner verified (2026-12-04)
 
+- **Per-install failure logs (fixed 2026-12-04):** failure cards used the global `RenewRunner.logTail` ("last run anywhere"), so e.g. a TV security-cooldown failure showed the previous iPhone install's log. Fix: `RenewRunner.logByInstallID` mirrors output into the active install's bucket (reset at `start`, cleared on dismiss), `surfacePreflightFailure` seeds a self-describing preflight log for its install, and `AppInstallCard.errorLog` prefers the per-install bucket with global/recent fallbacks. 27 tests, 0 failures; pushed `0430ada`.
 - **Bug fixed:** `security-scanners/scripts/run-local.sh` built `artifact.json` with both `${PUBLISHED:+...}` and `${PUBLISHED:-null}` firing, duplicating the date and crashing `normalize_report.py` with `JSONDecodeError` on every dry-run. Fixed with explicit `PUBLISHED_JSON` conditional; mirrored to `renewio-security-scanners`.
 - **Tested locally** (native tools via Homebrew: gitleaks 8.30.1, semgrep 1.188.0, osv-scanner 2.7.1; adapters download Linux binaries and are unusable on macOS): insecure fixture + synthetic IPA → `review_required` (gitleaks `github-pat` at `Secrets.swift:6`, ipa_light ATS + beacon URL); hash mismatch → exit 1 fail-closed before normalize; clean source + clean IPA → `checks_passed` with report digest. All 7 adapters ran; `incomplete` returned when tools failed.
 - GHA (ubuntu) path unaffected — it uses the same scripts where Linux binaries work.
